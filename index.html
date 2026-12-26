@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>فحص تسريبات المتصفح</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f6f9,#0f1420);--card:light-dark(#fff,#182030);--ink:light-dark(#1f2937,#e6e9ef);--mute:light-dark(#6b7280,#9aa3b2);--line:light-dark(#eef0f3,#263045);--ok:#188038;--warn:#b06000;--bad:#d93025;--blue:#2563eb}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Segoe UI",Tahoma,system-ui,sans-serif;padding:16px;overflow-x:clip}
+.wrap{max-width:900px;margin:auto}h1{font-size:26px;line-height:1.2;margin:4px 0}.sub{color:var(--mute);font-size:14px}
+.card{background:var(--card);border-radius:14px;padding:16px;margin:14px 0;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+button{background:var(--blue);color:#fff;border:0;border-radius:12px;padding:14px 22px;font-size:17px;cursor:pointer;width:100%;min-height:52px}
+button:focus-visible{outline:3px solid #93c5fd;outline-offset:2px}
+.big{font-size:24px;font-weight:700;margin-top:14px}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.inf{color:var(--mute)}
+.item{border-top:1px solid var(--line);padding:12px 0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px}
+.item b{font-size:15px}.st{font-weight:700;white-space:nowrap;font-size:15px}.det{grid-column:1/-1;color:var(--mute);font-size:14px;overflow-wrap:anywhere}
+code{direction:ltr;unicode-bidi:embed;font-size:13px}
+.note{font-size:14px;color:var(--mute)}a{color:var(--blue)}
+@media(min-width:700px){button{width:auto}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body><div class="wrap">
+<h1>فحص تسريبات المتصفح</h1>
+<div class="sub">افتح الصفحة من المتصفح أو البروفايل اللي عليه البروكسي، على الموبايل أو الكمبيوتر، ودوس ابدأ.</div>
+<div class="card">
+  <button id="go">ابدأ الفحص</button>
+  <div id="msg" class="sub" style="margin-top:8px"></div>
+  <div id="sum"></div>
+  <div id="list"></div>
+</div>
+<div class="card note">
+<b>تسريب الـ DNS</b> محتاج سيرفر خاص، فافحصه من <a href="https://browserleaks.com/dns" target="_blank" rel="noopener">browserleaks.com/dns</a>:
+لو ظهر فيه سيرفر تبع شركة الإنترنت أو الموبايل المصرية بتاعتك، يبقى فيه تسريب.<br>
+<b>سمعة الـ IP</b> (قوائم سوداء، داتا سنتر، Scamalytics): افحصها من الأداة الرئيسية على الكمبيوتر.
+</div>
+</div>
+<script>
+{
+const L = document.getElementById('list');
+let bad = 0, warn = 0;
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function row(name, st, detail){
+  if(st === 'bad') bad++; if(st === 'warn') warn++;
+  const lbl = {ok:'سليم ✓', warn:'تنبيه', bad:'مكشوف ✗', info:'معلومة'}[st];
+  L.insertAdjacentHTML('beforeend', `<div class="item"><b>${name}</b><span class="st ${st === 'info' ? 'inf' : st}">${lbl}</span><div class="det">${detail}</div></div>`);
+}
+async function j(u, ms = 9000){
+  const c = new AbortController(); const t = setTimeout(() => c.abort(), ms);
+  try { const r = await fetch(u, {cache:'no-store', signal:c.signal}); return await r.json(); }
+  finally { clearTimeout(t); }
+}
+async function myIP(){
+  for(const u of ['https://api.ipify.org?format=json', 'https://api4.my-ip.io/v2/ip.json', 'https://ipwho.is/']){
+    try{ const d = await j(u); const ip = d.ip; if(ip) return ip; }catch(e){}
+  }
+  return null;
+}
+const priv = ip => /^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.)/.test(ip) || /^(fc|fd|fe80|::1)/i.test(ip);
+function offsetOf(tz){
+  try{ const d = new Date();
+    return Math.round((new Date(d.toLocaleString('en-US',{timeZone:tz})) - new Date(d.toLocaleString('en-US',{timeZone:'UTC'}))) / 60000);
+  }catch(e){ return null; }
+}
+const fmtOff = m => m == null ? '?' : 'UTC' + (m >= 0 ? '+' : '-') + (Math.abs(m) / 60);
+const MOBILE_ISP = /mobile|wireless|cellular|lte|4g|5g|t-mobile|verizon wireless|at&t mobility|boost|cricket|metropcs|vodafone|orange|etisalat|e&|we |telecom egypt|zain|stc|mobily|du |jio|airtel|telenor|telia|three|o2|ee limited|movistar|claro|tim |wind|iliad|free mobile|bouygues|sfr|rogers|bell mobility|telus|videotron|freedom/i;
+
+async function geo(ip){
+  const srcs = [
+    async () => { const d = await j('https://ipwho.is/' + ip); if(d.success === false) throw 0;
+      return {country:d.country, cc:d.country_code, city:d.city, tz:(d.timezone || {}).id, isp:(d.connection || {}).isp || (d.connection || {}).org, asn:(d.connection || {}).asn, src:'ipwho.is'}; },
+    async () => { const d = await j('https://ipapi.co/' + ip + '/json/'); if(d.error) throw 0;
+      return {country:d.country_name, cc:d.country_code, city:d.city, tz:d.timezone, isp:d.org, asn:d.asn, src:'ipapi.co'}; },
+    async () => { const d = await j('https://freeipapi.com/api/json/' + ip);
+      return {country:d.countryName, cc:d.countryCode, city:d.cityName, tz:(d.timeZones || [])[0] || d.timeZone, isp:d.asnOrganization, asn:d.asn, src:'freeipapi.com'}; },
+    async () => { const d = await j('https://api.ipapi.is/?q=' + ip);
+      return {country:d.country || (d.location || {}).country, cc:(d.location || {}).country_code, city:d.city || (d.location || {}).city,
+              tz:d.timezone || (d.location || {}).timezone, isp:typeof d.company === 'string' ? d.company : (d.company || {}).name,
+              asn:typeof d.asn === 'string' ? d.asn : (d.asn || {}).asn, src:'ipapi.is'}; },
+  ];
+  for(const s of srcs){ try{ const r = await s(); if(r && (r.tz || r.cc)) return r; }catch(e){} }
+  return {};
+}
+function webrtc(){
+  return new Promise(res => {
+    let fin = false, p; const ips = new Set();
+    const done = () => { if(fin) return; fin = true; try{ p.close(); }catch(e){} res({blocked:false, ips:[...ips]}); };
+    try{ p = new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun.cloudflare.com:3478'}]}); }
+    catch(e){ return res({blocked:true, ips:[]}); }
+    p.createDataChannel('x');
+    p.onicecandidate = e => {
+      if(!e.candidate){ done(); return; }
+      const m = e.candidate.candidate.match(/(\d{1,3}(?:\.\d{1,3}){3}|[a-f0-9]{1,4}(?::[a-f0-9]{0,4}){2,7}|[\w-]+\.local)/i);
+      if(m) ips.add(m[1]);
+    };
+    p.createOffer().then(o => p.setLocalDescription(o)).catch(() => done());
+    setTimeout(done, 6000);
+  });
+}
+
+async function run(){
+  bad = 0; warn = 0; L.innerHTML = ''; document.getElementById('sum').innerHTML = '';
+  const msg = document.getElementById('msg'); const btn = document.getElementById('go');
+  btn.disabled = true; msg.textContent = 'جاري الفحص... (حوالي 15 ثانية)';
+  try{ await checks(); } finally { btn.disabled = false; }
+  const lvl = bad ? ['bad','فيه تسريبات لازم تتصلح'] : warn ? ['warn','فيه تنبيهات بسيطة'] : ['ok','مفيش تسريبات ✓'];
+  document.getElementById('sum').innerHTML = `<div class="big ${lvl[0]}">${lvl[1]}</div><div class="sub">${bad} مكشوف — ${warn} تنبيه</div>`;
+  msg.textContent = 'خلص ✓ — ' + new Date().toLocaleTimeString();
+}
+
+async function checks(){
+  const ip4 = await myIP();
+  let ip64 = null; try{ ip64 = (await j('https://api64.ipify.org?format=json')).ip; }catch(e){}
+  if(!ip4 && !ip64){ row('الاتصال','bad','مش قادر أوصل للإنترنت من الصفحة — اتأكد إن البروكسي شغال'); return; }
+  const ip = ip4 || ip64;
+  const g = await geo(ip);
+  const ispMobile = MOBILE_ISP.test(' ' + (g.isp || '') + ' ');
+
+  row('الـ IP الظاهر للمواقع','info', `<code>${esc(ip)}</code> — ${esc(g.country || '?')} (${esc(g.cc || '?')}) ${esc(g.city || '')}<br>${esc(g.isp || '')} ${g.asn ? 'AS' + esc(String(g.asn).replace(/^AS/i, '')) : ''}`
+      + (g.src ? ` <span class="inf">(${esc(g.src)})</span>` : ''));
+  if(g.cc === 'EG') row('هل البروكسي شغال؟','bad','الـ IP الظاهر مصري — غالبًا المتصفح أو التطبيق مش شغال على البروكسي');
+
+  // IPv6
+  if(ip64 && ip64.includes(':') && ip4 && ip64 !== ip4)
+    row('تسريب IPv6','warn',`المتصفح بيطلع كمان بـ IPv6 <code>${esc(ip64)}</code> غير الـ IPv4. لو البروكسي IPv4 بس، اقفل IPv6 (على الموبايل: من إعدادات الـ APN أو الواي فاي).`);
+  else row('تسريب IPv6','ok','مفيش IPv6 مختلف عن IP البروكسي');
+
+  // WebRTC
+  const w = await webrtc();
+  const pubRTC = w.ips.filter(x => !x.endsWith('.local') && !priv(x));
+  if(w.blocked) row('تسريب WebRTC','ok','WebRTC مقفول في المتصفح');
+  else{
+    const leak = pubRTC.filter(x => x !== ip4 && x !== ip64);
+    const loc = w.ips.filter(x => priv(x));
+    if(leak.length) row('تسريب WebRTC','bad',`WebRTC بيكشف IP غير IP البروكسي: <code>${esc(leak.join(', '))}</code> — غالبًا ده الـ IP الحقيقي بتاعك.`);
+    else if(pubRTC.length) row('تسريب WebRTC','ok',`WebRTC بيظهر IP البروكسي نفسه <code>${esc(pubRTC.join(', '))}</code> — مش تسريب`);
+    else if(loc.length) row('تسريب WebRTC','warn',`مفيش IP عام متسرب، بس ظهر IP داخلي: <code>${esc(loc.join(', '))}</code>`);
+    else row('تسريب WebRTC','ok','مفيش IP متسرب' + (w.ips.length ? ' (العناوين مخفية بـ mDNS)' : ''));
+  }
+
+  // ثبات الـ IP
+  const ipLater = await myIP();
+  if(ipLater && ip4 && ipLater !== ip4) row('ثبات الـ IP','warn',`الـ IP اتغير خلال الفحص: <code>${esc(ip4)}</code> ← <code>${esc(ipLater)}</code>. البروكسي بيلف (Rotating) — خليه Sticky.`);
+  else if(ipLater) row('ثبات الـ IP','ok','الـ IP ثابت طول الفحص');
+
+  // المنطقة الزمنية
+  const btz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const dOff = -new Date().getTimezoneOffset();
+  if(g.tz){
+    const a = offsetOf(btz), b = offsetOf(g.tz);
+    if(btz === g.tz) row('المنطقة الزمنية','ok',`الجهاز ${esc(btz)} = الـ IP ${esc(g.tz)}`);
+    else if(a === b) row('المنطقة الزمنية','warn',`نفس التوقيت بس اسم مختلف: الجهاز ${esc(btz)} / الـ IP ${esc(g.tz)}`);
+    else row('المنطقة الزمنية','bad',`الجهاز ${esc(btz)} (${fmtOff(a)}) لكن الـ IP في ${esc(g.tz)} (${fmtOff(b)}). على الموبايل غيّرها من الإعدادات ← التاريخ والوقت، واقفل "تلقائي".`);
+    if(a !== null && dOff !== a) row('تناسق التوقيت','bad',`اسم المنطقة الزمنية (${fmtOff(a)}) مش متطابق مع فرق التوقيت الفعلي (${fmtOff(dOff)}) — علامة تزوير واضحة.`);
+  } else row('المنطقة الزمنية','info',`الجهاز: ${esc(btz)} — ماقدرتش أجيب منطقة الـ IP`);
+
+  // اللغة
+  const langs = navigator.languages || [navigator.language];
+  const reg = ((langs[0] || '').split('-')[1] || '').toUpperCase();
+  const arab = ['EG','SA','AE','KW','QA','BH','OM','JO','LB','IQ','SY','PS','YE','LY','TN','DZ','MA','SD','MR'];
+  if(!g.cc) row('لغة المتصفح','info', esc(langs.join(', ')));
+  else if(reg && reg !== g.cc) row('لغة المتصفح','warn',`أول لغة ${esc(langs[0])} (منطقتها ${esc(reg)}) والـ IP من ${esc(g.cc)}.`);
+  else if(langs.some(l => /^ar/i.test(l)) && !arab.includes(g.cc)) row('لغة المتصفح','warn',`فيه عربي في لغات المتصفح (${esc(langs.join(', '))}) والـ IP من ${esc(g.cc)}.`);
+  else row('لغة المتصفح','ok', esc(langs.join(', ')));
+
+  // ===== فحوصات الجهاز والموبايل =====
+  const ua = navigator.userAgent, plat = navigator.platform || '';
+  const uaMobile = /Mobi|Android|iPhone|iPad|iPod/i.test(ua);
+  const uaOS = /Windows/.test(ua) ? 'Windows' : /iPhone|iPad|iPod/.test(ua) ? 'iOS' : /Mac OS X|Macintosh/.test(ua) ? 'Mac' : /Android/.test(ua) ? 'Android' : /Linux/.test(ua) ? 'Linux' : '?';
+  const touch = navigator.maxTouchPoints || 0;
+  const coarse = matchMedia('(pointer:coarse)').matches;
+
+  // تناسق نظام التشغيل
+  const plOS = /Win/.test(plat) ? 'Windows' : /iPhone|iPad|iPod/.test(plat) ? 'iOS' : /Mac/.test(plat) ? (touch > 1 ? 'iOS' : 'Mac') : /Linux|arm|aarch/i.test(plat) ? (uaOS === 'Android' ? 'Android' : 'Linux') : '?';
+  const okOS = uaOS === '?' || plOS === '?' || uaOS === plOS || (uaOS === 'Mac' && plOS === 'iOS');
+  row('تناسق نظام التشغيل', okOS ? 'ok' : 'bad', okOS ? `${uaOS} / ${esc(plat)}` : `الـ User-Agent بيقول ${uaOS} والـ platform بيقول ${esc(plat)}`);
+
+  // Client Hints مقابل User-Agent
+  const uad = navigator.userAgentData;
+  if(uad){
+    const problems = [];
+    const want = {Windows:/windows/i, Mac:/mac/i, Android:/android/i, Linux:/linux|chrome ?os/i}[uaOS];
+    if(typeof uad.mobile === 'boolean' && uad.mobile !== /Mobi/i.test(ua)) problems.push(`Client Hints بيقول mobile=${uad.mobile}`);
+    if(uad.platform && want && !want.test(uad.platform)) problems.push(`Client Hints بيقول ${esc(uad.platform)}`);
+    row('Client Hints مقابل User-Agent', problems.length ? 'bad' : 'ok', problems.length ? problems.join(' و') + ` بينما الـ User-Agent ${uaOS}${uaMobile ? ' موبايل' : ''} — المواقع بتقارن الاتنين` : `${esc(uad.platform || '?')} / mobile=${uad.mobile}`);
+  }
+
+  // الجهاز موبايل فعلًا؟
+  if(uaMobile && !touch && !coarse) row('تناسق نوع الجهاز','bad','الـ User-Agent موبايل لكن الشاشة مش بتدعم اللمس — شكله كمبيوتر متنكر في موبايل');
+  else if(!uaMobile && touch > 1 && coarse && screen.width < 900) row('تناسق نوع الجهاز','warn','الـ User-Agent كمبيوتر لكن الجهاز شاشة لمس صغيرة (غالبًا موبايل عامل "Desktop site")');
+  else row('تناسق نوع الجهاز','ok', `${uaMobile ? 'موبايل' : 'كمبيوتر'} — نقاط لمس: ${touch}`);
+
+  // نوع الشبكة (موبايل داتا / واي فاي) مقابل نوع الـ IP
+  const con = navigator.connection;
+  if(con && (con.type || con.effectiveType)){
+    const t = con.type || '';
+    let st = 'info', d = `نوع الاتصال: ${esc(t || 'غير معروف')} — السرعة: ${esc(con.effectiveType || '?')}`;
+    if(t === 'cellular' && g.isp && !ispMobile) { st = 'warn'; d += ` | الجهاز على داتا الموبايل والـ IP تبع ${esc(g.isp)} (مش شركة موبايل في الغالب)`; }
+    if(t === 'wifi' && ispMobile) { st = 'info'; d += ` | الـ IP شكله تبع شركة موبايل والجهاز على واي فاي — طبيعي مع بروكسي موبايل`; }
+    row('نوع الشبكة', st, d);
+  }
+
+  // الشاشة
+  row('الشاشة','info', `${screen.width}×${screen.height} — كثافة ${devicePixelRatio} — ${(screen.orientation || {}).type || ''}`);
+
+  // البطارية (أندرويد/كروم)
+  if(navigator.getBattery){ try{ const b = await navigator.getBattery();
+    row('البطارية','info', `${Math.round(b.level * 100)}% ${b.charging ? '(بيشحن)' : ''}${!uaMobile && b.level === 1 && b.charging ? ' — طبيعي لكمبيوتر مكتبي' : ''}`); }catch(e){} }
+
+  // الأتمتة
+  row('علامات الأتمتة', navigator.webdriver ? 'bad' : 'ok', navigator.webdriver ? 'navigator.webdriver = true — المتصفح معلن إنه متحكم فيه آليًا' : 'navigator.webdriver = false');
+
+  row('بيانات الجهاز','info', `أنوية: ${navigator.hardwareConcurrency || '?'} | ذاكرة: ${navigator.deviceMemory || '?'}GB<br><code>${esc(ua)}</code>`);
+}
+
+document.getElementById('go').addEventListener('click', run);
+}
+</script>
+</body>
+</html>
